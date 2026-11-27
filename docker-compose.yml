@@ -1,10 +1,13 @@
 version: '3.8'
 
 services:
+  # Optional Docker Postgres — not used when developing against Windows PostgreSQL 18.
+  # Start only if needed: docker compose --profile docker-db up -d db
   db:
+    profiles: ["docker-db"]
     image: postgres:15
     container_name: realtime_db
-    restart: always
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -12,7 +15,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "5433:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 5s
@@ -24,11 +27,14 @@ services:
     container_name: realtime_app
     restart: always
     env_file: .env
+    environment:
+      # Host PostgreSQL 18 on Windows (pgAdmin "PostgreSQL 18")
+      # Password must stay URL-encoded (postgres@123 -> postgres%40123)
+      DATABASE_URL: postgresql://${POSTGRES_USER}:postgres%40123@host.docker.internal:5432/${POSTGRES_DB}
     ports:
       - "8000:8000"
-    depends_on:
-      db:
-        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
 volumes:
   postgres_data:

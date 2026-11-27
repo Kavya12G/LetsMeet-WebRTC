@@ -1,4 +1,5 @@
-from pydantic_settings import BaseSettings
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing import List
 
 class Settings(BaseSettings):
@@ -12,12 +13,14 @@ class Settings(BaseSettings):
     TURN_USERNAME: str = "openrelayproject"
     TURN_CREDENTIAL: str = "openrelayproject"
 
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        extra="ignore"
+    )
+
     def get_allowed_origins(self) -> List[str]:
         if self.ALLOWED_ORIGINS == "*":
             return ["*"]
         return [o.strip() for o in self.ALLOWED_ORIGINS.split(",")]
-
-    class Config:
-        env_file = ".env"
 
 settings = Settings()
