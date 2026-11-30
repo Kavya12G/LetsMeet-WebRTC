@@ -40,9 +40,6 @@ flowchart LR
 
 - **Control plane:** login, room membership, host admission, SDP offers/answers, ICE candidates, chat and presence all go through the FastAPI WebSocket.
 - **Media plane:** audio and video never touch the server. Browsers connect peer-to-peer (mesh), with STUN/TURN for NAT traversal.
-
-See [DOCUMENTATION.md](DOCUMENTATION.md) for the message protocol, flows and design decisions.
-
 ---
 
 ## Features
