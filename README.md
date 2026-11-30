@@ -1,6 +1,43 @@
 # LetsMeet — WebRTC Video Conferencing
 
-A full-stack real-time video conferencing app built with FastAPI and WebRTC. Supports multi-user video/audio calls, chat, screen sharing, waiting room, and more.
+[![CI](https://github.com/Kavya12G/LetsMeet-WebRTC/actions/workflows/ci.yml/badge.svg)](https://github.com/Kavya12G/LetsMeet-WebRTC/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.11-blue)
+![FastAPI](https://img.shields.io/badge/FastAPI-WebSockets-009688)
+![WebRTC](https://img.shields.io/badge/WebRTC-peer--to--peer-orange)
+
+A full-stack, Google Meet–style video conferencing app built with **FastAPI** and **WebRTC**. A FastAPI WebSocket server handles authentication, rooms, the waiting room and signaling; audio and video then flow directly between browsers.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Browsers
+        A["Browser A"]
+        B["Browser B"]
+    end
+    subgraph Server["FastAPI on Railway (Docker)"]
+        REST["REST API<br/>/auth, /protected"]
+        WS["WebSocket /ws<br/>rooms, waiting room,<br/>signaling, chat"]
+    end
+    DB[("PostgreSQL")]
+    TURN["STUN / TURN"]
+
+    A -- "HTTPS + JWT" --> REST
+    B -- "HTTPS + JWT" --> REST
+    A <-- "WSS" --> WS
+    B <-- "WSS" --> WS
+    REST --> DB
+    A <-. "audio/video (SRTP, peer-to-peer)" .-> B
+    A -.-> TURN
+    B -.-> TURN
+```
+
+- **Control plane:** login, room membership, host admission, SDP offers/answers, ICE candidates, chat and presence all go through the FastAPI WebSocket.
+- **Media plane:** audio and video never touch the server. Browsers connect peer-to-peer (mesh), with STUN/TURN for NAT traversal.
+
+See [DOCUMENTATION.md](DOCUMENTATION.md) for the message protocol, flows and design decisions.
 
 ---
 
@@ -20,7 +57,8 @@ A full-stack real-time video conferencing app built with FastAPI and WebRTC. Sup
 - Reconnection logic with exponential backoff
 - Mobile responsive UI
 - JWT auth with auto token refresh
-- Recording (saves locally as .webm)
+- Recording of the whole meeting grid with mixed audio (saves locally as .webm)
+- Built-in sign in / register with persistent sessions
 
 ---
 
@@ -29,7 +67,8 @@ A full-stack real-time video conferencing app built with FastAPI and WebRTC. Sup
 - **Backend:** FastAPI, SQLAlchemy, PostgreSQL, Alembic
 - **Auth:** JWT (access + refresh tokens), bcrypt, SlowAPI rate limiting
 - **Real-time:** WebSocket signaling + WebRTC peer-to-peer
-- **Frontend:** Vanilla HTML/CSS/JS
+- **Frontend:** Vanilla HTML/CSS/JS (WebRTC, Web Audio, MediaRecorder APIs)
+- **Testing / CI:** pytest (REST + WebSocket), GitHub Actions
 - **Deployment:** Docker, Railway
 
 ---
@@ -38,8 +77,8 @@ A full-stack real-time video conferencing app built with FastAPI and WebRTC. Sup
 
 ```bash
 # 1. Clone the repo
-git clone https://github.com/YOUR_USERNAME/YOUR_REPO.git
-cd YOUR_REPO
+git clone https://github.com/Kavya12G/LetsMeet-WebRTC.git
+cd LetsMeet-WebRTC
 
 # 2. Create virtual environment
 python -m venv venv
@@ -53,8 +92,8 @@ pip install -r requirements.txt
 cp .env.example .env
 # Edit .env with your database credentials
 
-# 5. Start PostgreSQL
-docker compose up db -d
+# 5. Start PostgreSQL (or point DATABASE_URL at an existing Postgres)
+docker compose --profile docker-db up -d db
 
 # 6. Run migrations
 alembic upgrade head
@@ -77,33 +116,21 @@ Open `http://localhost:8000`
 ### 1. Start the app
 Follow the Local Setup steps above. Once running, open `http://localhost:8000`.
 
-### 2. Register a user
-Go to `http://localhost:8000/docs` → find `POST /auth/register` → click **Try it out** → fill in:
-```json
-{
-  "username": "your name",
-  "email": "your mail@.com",
-  "password": "password"
-}
+### 2. Register / sign in
+On the pre-join screen, choose **Register**, enter a username (3+ characters), email and password (8+ characters), and click **Create account**. You're signed in straight away. Next time, use **Sign in** with your email and password. Your session survives page reloads, and the access token is refreshed automatically before it expires.
+
+### 3. Join a room
+Enter a room name (or keep `room1`) and click **Join now**. The first person in a room becomes the host; everyone after that waits in the waiting room until the host admits them.
+
+### 4. Test with multiple users
+To simulate multiple participants, open the app in **two different browsers** (e.g. Chrome + Firefox) or use Chrome + an Incognito window. Register a second user and join the same room. (Two tabs in the same browser profile share the stored session, so sign out in the second tab first.)
+
+### 5. Run the tests
+```bash
+pip install -r requirements-dev.txt
+pytest -q
 ```
-Click **Execute**.
-
-### 3. Get a token
-In the same Swagger page → find `POST /auth/login` → click **Try it out** → fill in:
-```json
-{
-  "username": "your name",
-  "email": "your mail@.com",
-  "password": "password"
-}
-```
-Click **Execute** → copy the `access_token` from the response.
-
-### 4. Join a room
-Go to `http://localhost:8000` → paste the token in the **Token** field → click **Join now**.
-
-### 5. Test with multiple users
-To simulate multiple participants, open the app in **two different browsers** (e.g. Chrome + Firefox) or use Chrome + an Incognito window. Register a second user, get their token, and join the same room.
+Tests use a temporary SQLite database, so they don't need PostgreSQL. They also run on every push via GitHub Actions (`.github/workflows/ci.yml`).
 
 > **Note:** Camera/mic access requires HTTPS in production. On localhost, browsers allow it without HTTPS.
 
@@ -135,8 +162,9 @@ TURN_CREDENTIAL=openrelayproject
 | Method | Endpoint | Description |
 |---|---|---|
 | POST | `/auth/register` | Register `{username, email, password}` |
-| POST | `/auth/login` | Login → access + refresh tokens |
-| POST | `/auth/refresh` | Refresh tokens |
+| POST | `/auth/login` | Login `{email, password}` → access + refresh tokens |
+| POST | `/auth/refresh` | Refresh tokens `{refresh_token}` |
+| GET | `/protected/me` | Current user `{id, username, email}` (auth required) |
 | GET | `/protected/ice-config` | TURN/STUN config (auth required) |
 | WS | `/ws?token=JWT&room=ROOM` | WebSocket signaling |
 
@@ -165,9 +193,9 @@ app/
 ├── models/       # SQLAlchemy models
 ├── schemas/      # Pydantic schemas
 ├── services/     # business logic
-├── templates/    # frontend (index.html)
-└── websocket/    # legacy signaling router
+└── templates/    # frontend (index.html)
 alembic/          # database migrations
+tests/            # pytest suite (auth + WebSocket signaling)
 ```
 
 ---
