@@ -1,5 +1,5 @@
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from sqlalchemy.orm import Session
+from fastapi.concurrency import run_in_threadpool
 from app.db.session import SessionLocal
 from app.core.security import decode_token
 from app.models.user import User
@@ -11,10 +11,10 @@ import asyncio
 router = APIRouter()
 manager = ConnectionManager()
 
-rooms = {}           # room_id -> set(user_ids)
-room_hosts = {}      # room_id -> host user_id
-user_names = {}      # user_id -> username
-user_rooms = {}      # user_id -> room_id
+rooms: dict[str, set[int]] = {}      # room_id -> set(user_ids)
+room_hosts: dict[str, int] = {}      # room_id -> host user_id
+user_names: dict[int, str] = {}      # user_id -> username
+user_rooms: dict[int, str] = {}      # user_id -> room_id
 pending_removal: dict[int, asyncio.Task] = {}
 
 # room_id -> {user_id -> {"event": asyncio.Event, "admitted": bool}}
@@ -23,23 +23,90 @@ waiting: dict[str, dict] = {}
 GRACE_SECONDS = 8
 ADMIT_TIMEOUT = 60
 
+# Messages relayed peer-to-peer to a single `target` in the same room.
+SIGNAL_TYPES = {"offer", "answer", "ice_candidate"}
+
+
+def _as_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _load_username(user_id: int):
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.id == user_id).first()
+        return user.username if user else None
+    finally:
+        db.close()
+
+
+async def _broadcast(room_id: str, sender_id: int, message: dict):
+    for peer_id in list(rooms.get(room_id, ())):
+        if peer_id != sender_id:
+            await manager.send_to_user(peer_id, message)
+
+
+async def _remove_from_room(user_id: int, room_id: str):
+    if user_rooms.get(user_id) == room_id:
+        user_rooms.pop(user_id, None)
+    if str(user_id) not in manager.active_connections:
+        user_names.pop(user_id, None)
+    if room_id not in rooms:
+        return
+    rooms[room_id].discard(user_id)
+    if room_hosts.get(room_id) == user_id:
+        remaining = list(rooms[room_id])
+        if remaining:
+            new_host = remaining[0]
+            room_hosts[room_id] = new_host
+            await manager.send_to_user(new_host, {"type": "you_are_host"})
+            for waiting_id in list(waiting.get(room_id, {})):
+                await manager.send_to_user(new_host, {
+                    "type": "admission_request", "user_id": waiting_id,
+                    "username": user_names.get(waiting_id, str(waiting_id))
+                })
+        else:
+            room_hosts.pop(room_id, None)
+    if not rooms[room_id]:
+        rooms.pop(room_id, None)
+        return
+    await _broadcast(room_id, user_id, {"type": "user_left", "user_id": user_id})
+
 
 async def _remove_after_grace(user_id: int, room_id: str):
     await asyncio.sleep(GRACE_SECONDS)
-    user_names.pop(user_id, None)
-    user_rooms.pop(user_id, None)
     pending_removal.pop(user_id, None)
-    if room_id in rooms:
-        rooms[room_id].discard(user_id)
-        if room_hosts.get(room_id) == user_id:
-            remaining = list(rooms[room_id])
-            if remaining:
-                room_hosts[room_id] = remaining[0]
-                await manager.send_to_user(remaining[0], {"type": "you_are_host"})
-            else:
-                room_hosts.pop(room_id, None)
-        for peer_id in list(rooms[room_id]):
-            await manager.send_to_user(peer_id, {"type": "user_left", "user_id": user_id})
+    await _remove_from_room(user_id, room_id)
+
+
+async def _await_admission(websocket: WebSocket, entry: dict) -> str:
+    """Wait for the host's decision while still reading the joiner's socket.
+
+    Returns "decided", "cancelled" (joiner sent cancel_wait) or "closed".
+    """
+    decision = asyncio.create_task(entry["event"].wait())
+    recv = None
+    try:
+        while True:
+            recv = asyncio.create_task(websocket.receive_text())
+            done, _ = await asyncio.wait({recv, decision}, return_when=asyncio.FIRST_COMPLETED)
+            if decision in done:
+                return "decided"
+            try:
+                msg = json.loads(recv.result())
+            except ValueError:
+                continue
+            except Exception:
+                return "closed"
+            if isinstance(msg, dict) and msg.get("type") == "cancel_wait":
+                return "cancelled"
+    finally:
+        decision.cancel()
+        if recv is not None and not recv.done():
+            recv.cancel()
 
 
 @router.websocket("/ws")
@@ -51,41 +118,35 @@ async def websocket_endpoint(websocket: WebSocket):
         await websocket.close(code=1008)
         return
 
-    payload = decode_token(token)
-    if not payload:
+    payload = decode_token(token, expected_type="access")
+    user_id = _as_int(payload.get("sub")) if payload else None
+    if user_id is None:
         await websocket.close(code=1008)
         return
 
-    user_id = int(payload.get("sub"))
-    db: Session = SessionLocal()
-    user = db.query(User).filter(User.id == user_id).first()
-    db.close()
-
-    if not user:
+    username = await run_in_threadpool(_load_username, user_id)
+    if not username:
         await websocket.close(code=1008)
         return
-
-    username = user.username
-    user_names[user_id] = username
 
     await websocket.accept()
     await manager.connect(user_id, websocket)
 
-    is_reconnect = user_id in pending_removal
-    if is_reconnect:
-        pending_removal[user_id].cancel()
-        pending_removal.pop(user_id, None)
+    task = pending_removal.pop(user_id, None)
+    if task:
+        task.cancel()
+    previous_room = user_rooms.get(user_id)
+    if previous_room and previous_room != room_id:
+        await _remove_from_room(user_id, previous_room)
 
-    if room_id not in rooms:
-        rooms[room_id] = set()
+    user_names[user_id] = username
+    rooms.setdefault(room_id, set())
 
-    # ── Reconnect ──
-    if is_reconnect and user_id in rooms[room_id]:
-        for peer_id in list(rooms[room_id]):
-            if peer_id != user_id:
-                await manager.send_to_user(peer_id, {
-                    "type": "peer_reconnected", "user_id": user_id, "username": username
-                })
+    # ── Reconnect (back within the grace period, or the same user from a new tab) ──
+    if user_id in rooms[room_id]:
+        await _broadcast(room_id, user_id, {
+            "type": "peer_reconnected", "user_id": user_id, "username": username
+        })
         existing = [uid for uid in rooms[room_id] if uid != user_id]
         await manager.send_to_user(user_id, {
             "type": "existing_users",
@@ -119,119 +180,104 @@ async def websocket_endpoint(websocket: WebSocket):
             })
 
         entry = {"event": asyncio.Event(), "admitted": False}
-        if room_id not in waiting:
-            waiting[room_id] = {}
-        waiting[room_id][user_id] = entry
-
-        # Wait for host decision — keep socket alive, listen for cancel
-        socket_closed = False
-        async def _keep_alive():
-            nonlocal socket_closed
-            while not entry["event"].is_set():
-                try:
-                    raw = await asyncio.wait_for(websocket.receive_text(), timeout=2.0)
-                    msg = json.loads(raw)
-                    if msg.get("type") == "cancel_wait":
-                        entry["event"].set()
-                        break
-                except asyncio.TimeoutError:
-                    continue
-                except Exception:
-                    socket_closed = True
-                    entry["event"].set()
-                    break
+        waiting.setdefault(room_id, {})[user_id] = entry
 
         try:
-            await asyncio.wait_for(_keep_alive(), timeout=float(ADMIT_TIMEOUT))
+            outcome = await asyncio.wait_for(_await_admission(websocket, entry), timeout=ADMIT_TIMEOUT)
         except asyncio.TimeoutError:
-            entry["event"].set()
+            outcome = "timeout"
 
         waiting.get(room_id, {}).pop(user_id, None)
 
-        if socket_closed:
-            manager.disconnect(user_id)
+        if outcome != "decided":
+            host_id = room_hosts.get(room_id)
+            if host_id:
+                await manager.send_to_user(host_id, {"type": "admission_cancelled", "user_id": user_id})
+
+        if outcome == "closed":
+            manager.disconnect(user_id, websocket)
             return
 
         if not entry["admitted"]:
-            try:
-                await manager.send_to_user(user_id, {"type": "admission_denied"})
-            except Exception:
-                pass
-            manager.disconnect(user_id)
+            await manager.send_to_user(user_id, {"type": "admission_denied"})
+            manager.disconnect(user_id, websocket)
             return
+
         # Admitted — full join
-        existing = [{"user_id": uid, "username": user_names.get(uid, str(uid))} for uid in rooms[room_id]]
+        existing = [uid for uid in rooms.get(room_id, ())]
         await manager.send_to_user(user_id, {
             "type": "existing_users",
-            "users": [u["user_id"] for u in existing],
-            "user_names": {str(u["user_id"]): u["username"] for u in existing},
+            "users": existing,
+            "user_names": {str(uid): user_names.get(uid, str(uid)) for uid in existing},
             "my_id": user_id, "my_name": username,
             "is_reconnect": False, "is_host": False
         })
-        rooms[room_id].add(user_id)
+        rooms.setdefault(room_id, set()).add(user_id)
         user_rooms[user_id] = room_id
-        for peer_id in list(rooms[room_id]):
-            if peer_id != user_id:
-                await manager.send_to_user(peer_id, {
-                    "type": "new_user", "user_id": user_id, "username": username
-                })
+        room_hosts.setdefault(room_id, user_id)
+        await _broadcast(room_id, user_id, {
+            "type": "new_user", "user_id": user_id, "username": username
+        })
 
     # ── Message loop ──
     try:
         while True:
             data = await websocket.receive_text()
-            message = json.loads(data)
+            try:
+                message = json.loads(data)
+            except ValueError:
+                continue
+            if not isinstance(message, dict):
+                continue
             signal_type = message.get("type")
 
-            if signal_type == "admit_user":
-                target = int(message.get("user_id"))
-                if room_id in waiting and target in waiting[room_id]:
-                    waiting[room_id][target]["admitted"] = True
-                    waiting[room_id][target]["event"].set()
-                continue
-
-            if signal_type == "deny_user":
-                target = int(message.get("user_id"))
-                if room_id in waiting and target in waiting[room_id]:
-                    waiting[room_id][target]["admitted"] = False
-                    waiting[room_id][target]["event"].set()
+            if signal_type in ("admit_user", "deny_user"):
+                if room_hosts.get(room_id) != user_id:
+                    logger.warning(f"User {user_id} tried to {signal_type} in room {room_id} without being host")
+                    continue
+                entry = waiting.get(room_id, {}).get(_as_int(message.get("user_id")))
+                if entry:
+                    entry["admitted"] = signal_type == "admit_user"
+                    entry["event"].set()
                 continue
 
             if signal_type == "chat":
-                for peer_id in list(rooms[room_id]):
-                    if peer_id != user_id:
-                        await manager.send_to_user(peer_id, {
-                            "type": "chat", "from": user_id,
-                            "from_name": username, "message": message.get("message")
-                        })
+                await _broadcast(room_id, user_id, {
+                    "type": "chat", "from": user_id,
+                    "from_name": username, "message": message.get("message")
+                })
                 continue
 
             if signal_type == "media_state":
-                for peer_id in list(rooms[room_id]):
-                    if peer_id != user_id:
-                        await manager.send_to_user(peer_id, {
-                            "type": "media_state", "from": user_id,
-                            "audio_muted": message.get("audio_muted"),
-                            "video_off": message.get("video_off")
-                        })
+                await _broadcast(room_id, user_id, {
+                    "type": "media_state", "from": user_id,
+                    "audio_muted": message.get("audio_muted"),
+                    "video_off": message.get("video_off")
+                })
                 continue
 
-            if signal_type in ("raise_hand", "reaction"):
-                for peer_id in list(rooms[room_id]):
-                    if peer_id != user_id:
-                        await manager.send_to_user(peer_id, {
-                            **message, "from": user_id
-                        })
+            if signal_type == "raise_hand":
+                await _broadcast(room_id, user_id, {
+                    "type": "raise_hand", "from": user_id, "raised": bool(message.get("raised"))
+                })
                 continue
 
-            target_user_id = message.get("target")
-            signal_data = message.get("data")
-            if target_user_id is not None:
-                await manager.send_to_user(int(target_user_id), {
-                    "from": user_id, "type": signal_type, "data": signal_data
+            if signal_type == "reaction":
+                await _broadcast(room_id, user_id, {
+                    "type": "reaction", "from": user_id, "emoji": message.get("emoji")
+                })
+                continue
+
+            if signal_type in SIGNAL_TYPES:
+                target = _as_int(message.get("target"))
+                if target == user_id or target not in rooms.get(room_id, ()):
+                    logger.warning(f"Dropped {signal_type} from {user_id} to {target}: not in room {room_id}")
+                    continue
+                await manager.send_to_user(target, {
+                    "from": user_id, "type": signal_type, "data": message.get("data")
                 })
 
-    except WebSocketDisconnect:
-        manager.disconnect(user_id)
-        task = asyncio.create_task(_remove_after_grace(user_id, room_id))
-        pending_removal[user_id] = task
+    except (WebSocketDisconnect, RuntimeError):
+        # A replaced socket (same user reconnected elsewhere) must not trigger removal.
+        if manager.disconnect(user_id, websocket):
+            pending_removal[user_id] = asyncio.create_task(_remove_after_grace(user_id, room_id))

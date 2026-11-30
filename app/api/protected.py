@@ -9,6 +9,7 @@ router = APIRouter(prefix="/protected", tags=["Protected"])
 def read_me(current_user: User = Depends(get_current_user)):
     return {
         "id": current_user.id,
+        "username": current_user.username,
         "email": current_user.email
     }
 

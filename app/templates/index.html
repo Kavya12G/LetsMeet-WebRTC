@@ -1,7 +1,8 @@
 <!DOCTYPE html>
 <html>
 <head>
-<title>WebRTC Meeting</title>
+<title>LetsMeet — Video Meetings</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎥</text></svg>">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <style>
 body{margin:0;font-family:Arial,Helvetica,sans-serif;background:#202124;color:white;overflow:hidden;}
@@ -17,6 +18,11 @@ body{margin:0;font-family:Arial,Helvetica,sans-serif;background:#202124;color:wh
   background:#303134;border-radius:12px;
   padding:32px;width:500px;max-width:90vw;
   box-shadow:0 8px 24px rgba(0,0,0,0.5);
+}
+
+.prejoin-brand{
+  text-align:center;font-size:15px;font-weight:600;
+  color:#8ab4f8;letter-spacing:0.5px;margin-bottom:6px;
 }
 
 .prejoin-card h2{
@@ -71,6 +77,31 @@ body{margin:0;font-family:Arial,Helvetica,sans-serif;background:#202124;color:wh
 }
 
 .prejoin-join:hover{background:#1557b0;}
+.prejoin-join:disabled{background:#3c4043;color:#9aa0a6;cursor:not-allowed;}
+
+/* ── Sign-in form ────────────────────────────────────────────────────────────── */
+.prejoin-card{max-height:95vh;overflow-y:auto;box-sizing:border-box;}
+.auth-tabs{display:flex;gap:8px;margin-bottom:12px;}
+.auth-tabs button{
+  flex:1;background:#3c4043;border:none;color:#e8eaed;
+  padding:8px;border-radius:6px;cursor:pointer;font-size:14px;
+}
+.auth-tabs button.active{background:#1a73e8;color:#fff;}
+.prejoin-card input{
+  width:100%;box-sizing:border-box;margin-bottom:10px;
+  background:#202124;border:1px solid #5f6368;color:#fff;
+  padding:10px 12px;border-radius:6px;font-size:14px;
+}
+.auth-error{color:#f28b82;font-size:13px;margin:4px 0 0 0;min-height:16px;}
+#signedInBox{
+  display:none;align-items:center;justify-content:space-between;
+  margin-bottom:16px;font-size:14px;color:#e8eaed;
+}
+#signedInBox button{
+  background:none;border:1px solid #5f6368;color:#e8eaed;
+  padding:6px 12px;border-radius:6px;cursor:pointer;
+}
+#authBox{margin-bottom:20px;}
 
 /* ── Main meeting UI ─────────────────────────────────────────────────────────── */
 #meeting{display:none;}
@@ -352,7 +383,7 @@ body{margin:0;font-family:Arial,Helvetica,sans-serif;background:#202124;color:wh
   .admitCard{min-width:unset;}
 
   /* Pre-join card: full screen on mobile */
-  .prejoin-card{padding:20px;border-radius:0;width:100%;max-width:100%;min-height:100vh;
+  .prejoin-card{padding:20px;border-radius:0;width:100%;max-width:100%;min-height:100vh;max-height:none;
     display:flex;flex-direction:column;justify-content:center;}
   .prejoin-avatar{font-size:48px;}
 }
@@ -390,8 +421,27 @@ body{margin:0;font-family:Arial,Helvetica,sans-serif;background:#202124;color:wh
      ══════════════════════════════════════════════════════════════════════════════ -->
 <div id="prejoin">
   <div class="prejoin-card">
+    <div class="prejoin-brand">🎥 LetsMeet</div>
     <h2>Ready to join?</h2>
-    
+
+    <div id="authBox">
+      <div class="auth-tabs">
+        <button id="tabLogin" class="active" onclick="setAuthMode('login')">Sign in</button>
+        <button id="tabRegister" onclick="setAuthMode('register')">Register</button>
+      </div>
+      <input id="authUsername" placeholder="Username (min 3 characters)" autocomplete="username" style="display:none;">
+      <input id="authEmail" type="email" placeholder="Email" autocomplete="email">
+      <input id="authPassword" type="password" placeholder="Password (min 8 characters)" autocomplete="current-password"
+             onkeydown="if(event.key==='Enter')submitAuth()">
+      <button id="authSubmit" class="prejoin-join" onclick="submitAuth()">Sign in</button>
+      <p id="authError" class="auth-error"></p>
+    </div>
+
+    <div id="signedInBox">
+      <span>Signed in as <strong id="signedInName"></strong></span>
+      <button onclick="signOut()">Sign out</button>
+    </div>
+
     <div class="prejoin-preview">
       <video id="prejoinVideo" autoplay muted playsinline></video>
       <div id="prejoinAvatar" class="prejoin-avatar" style="display:none;">?</div>
@@ -403,7 +453,9 @@ body{margin:0;font-family:Arial,Helvetica,sans-serif;background:#202124;color:wh
       <button id="prejoinCam" onclick="prejoinToggleCam()">📷</button>
     </div>
 
-    <button class="prejoin-join" onclick="joinFromPrejoin()">Join now</button>
+    <input id="room" placeholder="Room name" value="room1"
+           onkeydown="if(event.key==='Enter')joinFromPrejoin()">
+    <button id="joinBtn" class="prejoin-join" onclick="joinFromPrejoin()" disabled>Join now</button>
   </div>
 </div>
 
@@ -413,11 +465,9 @@ body{margin:0;font-family:Arial,Helvetica,sans-serif;background:#202124;color:wh
 <div id="meeting">
 
 <div class="topbar">
-  <h3 style="margin-right:20px;">WebRTC Meeting</h3>
+  <h3 style="margin-right:20px;">LetsMeet</h3>
   <span id="meetingTimer" style="font-size:13px;color:#9aa0a6;font-variant-numeric:tabular-nums;min-width:48px;display:none;">00:00</span>
-  Room: <input id="room" value="room1">
-  Token: <input id="token">
-  <button onclick="joinRoom()">Join</button>
+  <span style="font-size:13px;color:#9aa0a6;">Room: <strong id="roomLabel" style="color:#e8eaed;"></strong></span>
   <button onclick="copyInviteLink()" title="Copy invite link">🔗 Invite</button>
   <button onclick="toggleDbg()" style="font-size:11px;padding:4px 8px;">Debug</button>
 </div>
@@ -450,7 +500,7 @@ body{margin:0;font-family:Arial,Helvetica,sans-serif;background:#202124;color:wh
   <button id="btnEmoji" onclick="toggleEmojiPicker()" title="React">😊</button>
   <button id="btnChat" onclick="toggleChat()" title="Chat">💬</button>
   <button onclick="shareScreen()">🖥</button>
-  <button onclick="startRecording()">⏺</button>
+  <button id="btnRecord" onclick="startRecording()" title="Start recording">⏺</button>
   <button onclick="stopRecording()">⏹</button>
   <button onclick="leaveRoom()" class="leave">Leave</button>
 </div>
@@ -477,20 +527,7 @@ async function initPrejoin(){
       }
     })
     document.getElementById("prejoinVideo").srcObject = prejoinStream
-    
-    // Get username from token (decode JWT to show name)
-    const token = document.getElementById("token").value
-    if(token){
-      try {
-        const payload = JSON.parse(atob(token.split('.')[1]))
-        // For now just show "Ready" - we'll get real name after join
-        document.getElementById("prejoinName").textContent = "Ready to join"
-      } catch(e){
-        document.getElementById("prejoinName").textContent = "Ready to join"
-      }
-    } else {
-      document.getElementById("prejoinName").textContent = "Enter token to join"
-    }
+    updatePrejoinName()
   } catch(e){
     console.error("Camera/mic access denied:", e)
     document.getElementById("prejoinAvatar").style.display = "flex"
@@ -534,7 +571,155 @@ function prejoinToggleCam(){
   if(!track.enabled) av.textContent = "?"
 }
 
+function updatePrejoinName(){
+  if(!prejoinStream) return
+  document.getElementById("prejoinName").textContent = signedInUser ? signedInUser.username : "Sign in to join"
+}
+
+// ── sign in / register ─────────────────────────────────────────────────────────
+// Tokens live in localStorage so a page reload keeps you signed in. That trade-off
+// means any XSS could read them, which is why user-supplied text is never rendered as HTML.
+const ACCESS_KEY  = "letsmeet_access_token"
+const REFRESH_KEY = "letsmeet_refresh_token"
+let authMode = "login"
+let signedInUser = null   // {id, username, email}
+
+function setAuthMode(mode){
+  authMode = mode
+  document.getElementById("tabLogin").classList.toggle("active", mode === "login")
+  document.getElementById("tabRegister").classList.toggle("active", mode === "register")
+  document.getElementById("authUsername").style.display = mode === "register" ? "block" : "none"
+  document.getElementById("authPassword").autocomplete = mode === "register" ? "new-password" : "current-password"
+  document.getElementById("authSubmit").textContent = mode === "register" ? "Create account" : "Sign in"
+  document.getElementById("authError").textContent = ""
+}
+
+async function apiError(res){
+  try {
+    const data = await res.json()
+    if(typeof data.detail === "string") return data.detail
+    if(Array.isArray(data.detail)) return data.detail.map(d => d.msg.replace(/^Value error, /, "")).join(". ")
+    if(data.error) return data.error
+  } catch(e){ /* not JSON */ }
+  return `Request failed (${res.status})`
+}
+
+async function postJson(url, body){
+  return fetch(url, {
+    method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(body)
+  })
+}
+
+async function submitAuth(){
+  const username = document.getElementById("authUsername").value.trim()
+  const email    = document.getElementById("authEmail").value.trim()
+  const password = document.getElementById("authPassword").value
+  const errorEl  = document.getElementById("authError")
+  const btn      = document.getElementById("authSubmit")
+  errorEl.textContent = ""
+  btn.disabled = true
+  try {
+    if(authMode === "register"){
+      const res = await postJson("/auth/register", {username, email, password})
+      if(!res.ok) throw new Error(await apiError(res))
+    }
+    const res = await postJson("/auth/login", {email, password})
+    if(!res.ok) throw new Error(await apiError(res))
+    saveTokens(await res.json())
+    document.getElementById("authPassword").value = ""
+    await loadCurrentUser()
+  } catch(e){
+    errorEl.textContent = e.message
+  } finally {
+    btn.disabled = false
+  }
+}
+
+function jwtPayload(token){
+  try {
+    // JWTs are base64url; atob() needs standard base64 with padding.
+    let b64 = token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")
+    b64 += "=".repeat((4 - b64.length % 4) % 4)
+    return JSON.parse(atob(b64))
+  } catch(e){ return null }
+}
+
+function tokenExpired(token){
+  const payload = token && jwtPayload(token)
+  return !payload || payload.exp * 1000 < Date.now() + 5000
+}
+
+function saveTokens(data){
+  _lastToken    = data.access_token
+  _refreshToken = data.refresh_token
+  localStorage.setItem(ACCESS_KEY, _lastToken)
+  localStorage.setItem(REFRESH_KEY, _refreshToken)
+  scheduleTokenRefresh(_lastToken)
+}
+
+function clearTokens(){
+  clearTimeout(_tokenRefreshTimer)
+  _tokenRefreshTimer = null
+  _lastToken = ""
+  _refreshToken = ""
+  localStorage.removeItem(ACCESS_KEY)
+  localStorage.removeItem(REFRESH_KEY)
+}
+
+async function refreshTokens(){
+  if(!_refreshToken || tokenExpired(_refreshToken)) return false
+  try {
+    const res = await postJson("/auth/refresh", {refresh_token: _refreshToken})
+    if(!res.ok) return false
+    saveTokens(await res.json())
+    dbg("Token refreshed")
+    return true
+  } catch(e){
+    dbg("Token refresh error: " + e)
+    return false
+  }
+}
+
+async function ensureFreshToken(){
+  if(_lastToken && !tokenExpired(_lastToken)) return true
+  return refreshTokens()
+}
+
+function showAuthState(){
+  const signedIn = !!signedInUser
+  document.getElementById("authBox").style.display     = signedIn ? "none" : "block"
+  document.getElementById("signedInBox").style.display = signedIn ? "flex" : "none"
+  document.getElementById("signedInName").textContent  = signedIn ? signedInUser.username : ""
+  document.getElementById("joinBtn").disabled = !signedIn
+  updatePrejoinName()
+}
+
+async function loadCurrentUser(){
+  signedInUser = null
+  if(await ensureFreshToken()){
+    try {
+      const res = await fetch("/protected/me", { headers: { "Authorization": "Bearer " + _lastToken } })
+      if(res.ok) signedInUser = await res.json()
+    } catch(e){ dbg("Could not load current user: " + e) }
+  }
+  if(!signedInUser) clearTokens()
+  showAuthState()
+}
+
+function signOut(){
+  clearTokens()
+  signedInUser = null
+  showAuthState()
+}
+
 function joinFromPrejoin(){
+  if(!signedInUser) return
+  if(!document.getElementById("room").value.trim()){
+    document.getElementById("room").focus()
+    return
+  }
   document.getElementById("prejoin").style.display = "none"
   document.getElementById("meeting").style.display = "block"
   // Use prejoin stream if available, joinRoom will handle fallback if not
@@ -547,6 +732,9 @@ window.addEventListener("DOMContentLoaded", () => {
   // Auto-fill room from URL param e.g. ?room=room1
   const params = new URLSearchParams(window.location.search)
   if(params.get("room")) document.getElementById("room").value = params.get("room")
+  _lastToken    = localStorage.getItem(ACCESS_KEY)  || ""
+  _refreshToken = localStorage.getItem(REFRESH_KEY) || ""
+  loadCurrentUser()
   initPrejoin()
 })
 
@@ -555,10 +743,9 @@ window.addEventListener("DOMContentLoaded", () => {
 // ══════════════════════════════════════════════════════════════════════════════
 
 // ── state ──────────────────────────────────────────────────────────────────────
-let ws, localStream, recorder
+let ws, localStream
 let peerConnections = {}   // string(userId) -> RTCPeerConnection
 let remoteStreams   = {}   // string(userId) -> MediaStream
-let recordedChunks  = []
 let myId   = null          // string
 let myName = ""
 let userNames = {}         // string(userId) -> displayName
@@ -612,8 +799,7 @@ function copyInviteLink(){
 
 // ── join ───────────────────────────────────────────────────────────────────────
 async function joinRoom(){
-  const room  = document.getElementById("room").value
-  const token = document.getElementById("token").value
+  const room = document.getElementById("room").value.trim()
 
   // If no stream yet, try to get one, or proceed without media
   if(!localStream){
@@ -630,21 +816,17 @@ async function joinRoom(){
     }
   }
 
-  // Save for reconnect
-  _lastRoom  = room
-  _lastToken = token
-  if(!_refreshToken) _refreshToken = token  // fallback, overwritten after login
-  scheduleTokenRefresh(token)
+  _lastRoom = room
+  document.getElementById("roomLabel").textContent = room
 
-  // Check token isn't expired before connecting
-  try {
-    const payload = JSON.parse(atob(token.split('.')[1]))
-    if(payload.exp * 1000 < Date.now()){
-      showToast("❌ Token expired. Please login again at /docs to get a new token.", "error", 8000)
-      alert("Your token has expired. Please login again at /docs to get a new token.")
-      return
-    }
-  } catch(e){ /* invalid token, let server reject it */ }
+  // Refresh first if the access token has expired (e.g. while reconnecting)
+  if(!(await ensureFreshToken())){
+    leaveRoom()
+    signOut()
+    showToast("❌ Your session has expired. Please sign in again.", "error", 8000)
+    return
+  }
+  const token = _lastToken
 
   // Fetch TURN/ICE config from server (credentials stay server-side)
   try {
@@ -660,7 +842,7 @@ async function joinRoom(){
   dbg("ICE config: " + JSON.stringify(ICE.iceServers.map(s=>s.urls)))
 
   const wsProtocol = location.protocol === "https:" ? "wss" : "ws"
-  ws = new WebSocket(`${wsProtocol}://${window.location.host}/ws?token=${token}&room=${room}`)
+  ws = new WebSocket(`${wsProtocol}://${window.location.host}/ws?token=${encodeURIComponent(token)}&room=${encodeURIComponent(room)}`)
 
   ws.onopen  = () => {
     dbg("WS open")
@@ -672,6 +854,12 @@ async function joinRoom(){
   ws.onerror = e  => dbg("WS error: " + e)
   ws.onclose = e  => {
     dbg("WS closed: " + e.code)
+    if(e.code === 4001){
+      // Server closed this socket because the same account joined from another tab/device.
+      leaveRoom()
+      showToast("You joined this meeting from another tab or device.", "warn", 6000)
+      return
+    }
     if(!_intentionalLeave && _hasJoinedOnce && !isWaiting){
       showToast("Connection lost. Reconnecting...", "warn", 3000)
       scheduleReconnect()
@@ -807,6 +995,10 @@ async function joinRoom(){
       showAdmitCard(K(msg.user_id), msg.username)
     }
 
+    if(msg.type === "admission_cancelled"){
+      document.getElementById("admitCard_"+K(msg.user_id))?.remove()
+    }
+
     if(msg.type === "raise_hand"){
       setHandIcon(K(msg.from), msg.raised)
     }
@@ -834,34 +1026,15 @@ function showToast(msg, type="info", duration=4000){
 // ── token refresh ──────────────────────────────────────────────────────────────
 function scheduleTokenRefresh(token){
   clearTimeout(_tokenRefreshTimer)
-  try {
-    const payload = JSON.parse(atob(token.split('.')[1]))
-    const expiresIn = (payload.exp * 1000) - Date.now() - 120000  // refresh 2min before expiry
-    if(expiresIn <= 0) return
-    _tokenRefreshTimer = setTimeout(async () => {
-      try {
-        const res = await fetch("/auth/refresh", {
-          method: "POST",
-          headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({refresh_token: _refreshToken})
-        })
-        if(res.ok){
-          const data = await res.json()
-          _lastToken = data.access_token
-          _refreshToken = data.refresh_token
-          document.getElementById("token").value = _lastToken
-          dbg("Token refreshed silently")
-          scheduleTokenRefresh(_lastToken)
-        } else {
-          dbg("Token refresh failed — user may need to re-login")
-          showToast("⚠️ Session refresh failed. Your call may drop soon — please re-login.", "warn", 8000)
-        }
-      } catch(e){
-        dbg("Token refresh error: " + e)
-        showToast("⚠️ Connection issue refreshing session. Call may drop soon.", "warn", 8000)
-      }
-    }, expiresIn)
-  } catch(e){ dbg("Could not schedule token refresh") }
+  const payload = jwtPayload(token)
+  if(!payload) return
+  const delay = Math.max(payload.exp * 1000 - Date.now() - 120000, 0)  // 2 min before expiry
+  _tokenRefreshTimer = setTimeout(async () => {
+    // refreshTokens() saves the new pair, which schedules the next refresh
+    if(!(await refreshTokens())){
+      showToast("⚠️ Session refresh failed. Your call may drop soon — please sign in again.", "warn", 8000)
+    }
+  }, delay)
 }
 
 // ── peer connection ────────────────────────────────────────────────────────────
@@ -953,7 +1126,7 @@ function showTile(id, name, stream, muted){
     vid.srcObject   = stream
     vid.style.display = "block"
     if(av) av.style.display = "none"
-    if(stream.getAudioTracks().length > 0) detectSpeaker(stream, tile)
+    if(stream.getAudioTracks().length > 0) detectSpeaker(id, stream, tile)
   }
 }
 
@@ -990,6 +1163,7 @@ function removeTile(k){
     pinnedId = null
     document.getElementById("videos").classList.remove("has-pin")
   }
+  stopSpeakerDetector(k)
   const tile = document.getElementById("tile_"+k)
   if(tile){ tile.remove(); updateLayout() }
   if(peerConnections[k]){ peerConnections[k].close(); delete peerConnections[k] }
@@ -1147,12 +1321,12 @@ async function toggleNoise(){
 
 function leaveRoom(){
   _intentionalLeave = true
+  if(_rec) stopRecording()
   clearTimeout(_reconnectTimer)
-  clearTimeout(_tokenRefreshTimer)
   stopQualityMonitor()
   stopMeetingTimer()
+  Object.keys(speakerDetectors).forEach(stopSpeakerDetector)
   _reconnectTimer = null
-  _tokenRefreshTimer = null
   hideReconnectOverlay()
   if(ws) ws.close()
   Object.values(peerConnections).forEach(pc=>pc.close())
@@ -1230,30 +1404,61 @@ async function switchToCamera(){
   }
 }
 
-function detectSpeaker(stream, tile){
+// One AudioContext per tile, closed when the tile goes away (browsers cap how many can be open).
+const speakerDetectors = {}   // tile id -> {ctx, stream, raf}
+
+function stopSpeakerDetector(id){
+  const det = speakerDetectors[id]
+  if(!det) return
+  cancelAnimationFrame(det.raf)
+  det.ctx.close()
+  delete speakerDetectors[id]
+}
+
+function detectSpeaker(id, stream, tile){
+  if(speakerDetectors[id]?.stream === stream) return
+  stopSpeakerDetector(id)
   const ctx=new AudioContext(), an=ctx.createAnalyser()
   ctx.createMediaStreamSource(stream).connect(an)
   an.fftSize=512
   const d=new Uint8Array(an.frequencyBinCount)
+  const det = { ctx, stream, raf: 0 }
+  speakerDetectors[id] = det
   ;(function loop(){
+    if(!tile.isConnected){ stopSpeakerDetector(id); return }
     an.getByteFrequencyData(d)
     tile.classList.toggle("speaking", d.reduce((a,b)=>a+b)/d.length>25)
-    requestAnimationFrame(loop)
+    det.raf = requestAnimationFrame(loop)
   })()
 }
 
 // ── waiting room ──────────────────────────────────────────────────────────────
 function showAdmitCard(uid, name){
   const queue = document.getElementById("admitQueue")
+  document.getElementById("admitCard_"+uid)?.remove()
   const card = document.createElement("div")
   card.className = "admitCard"
   card.id = "admitCard_"+uid
-  card.innerHTML = `
-    <p>🙋 <strong>${name}</strong> wants to join</p>
-    <div class="admitBtns">
-      <button class="btnAdmit" onclick="admitUser('${uid}')">Admit</button>
-      <button class="btnDeny"  onclick="denyUser('${uid}')">Deny</button>
-    </div>`
+
+  // Built with textContent, not innerHTML: the username is user-controlled.
+  const p = document.createElement("p")
+  const strong = document.createElement("strong")
+  strong.textContent = name
+  p.append("🙋 ", strong, " wants to join")
+
+  const btns = document.createElement("div")
+  btns.className = "admitBtns"
+  const admit = document.createElement("button")
+  admit.className = "btnAdmit"
+  admit.textContent = "Admit"
+  admit.onclick = () => admitUser(uid)
+  const deny = document.createElement("button")
+  deny.className = "btnDeny"
+  deny.textContent = "Deny"
+  deny.onclick = () => denyUser(uid)
+  btns.append(admit, deny)
+
+  card.append(p, btns)
   queue.appendChild(card)
 }
 
@@ -1490,21 +1695,105 @@ function addChatMessage(name,message,isMine){
 }
 
 // ── recording ──────────────────────────────────────────────────────────────────
-function startRecording(){
-  const c=new MediaStream()
-  localStream.getTracks().forEach(t=>c.addTrack(t))
-  Object.values(remoteStreams).forEach(s=>s.getTracks().forEach(t=>c.addTrack(t)))
-  recorder=new MediaRecorder(c)
-  recorder.ondataavailable=e=>{if(e.data.size>0)recordedChunks.push(e.data)}
-  recorder.start()
+// MediaRecorder records at most one video and one audio track, so every tile is drawn
+// onto a canvas and every participant's audio is mixed into one track first.
+let _rec = null   // {recorder}
+
+function pickRecorderMime(){
+  const types = ["video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"]
+  return types.find(t => MediaRecorder.isTypeSupported(t)) || ""
 }
-function stopRecording(){
-  recorder.stop()
-  recorder.onstop=()=>{
-    const a=document.createElement("a")
-    a.href=URL.createObjectURL(new Blob(recordedChunks,{type:"video/webm"}))
-    a.download="recording.webm";a.click();recordedChunks=[]
+
+function startRecording(){
+  if(_rec) return
+  const canvas = document.createElement("canvas")
+  canvas.width = 1280
+  canvas.height = 720
+  const g = canvas.getContext("2d")
+
+  const audioCtx = new AudioContext()
+  const dest = audioCtx.createMediaStreamDestination()
+  const mixed = new WeakSet()   // streams already connected to the mix
+  const mixAudio = stream => {
+    if(!stream || mixed.has(stream) || !stream.getAudioTracks().length) return
+    mixed.add(stream)
+    audioCtx.createMediaStreamSource(stream).connect(dest)
   }
+
+  const drawFrame = () => {
+    g.fillStyle = "#202124"
+    g.fillRect(0, 0, canvas.width, canvas.height)
+    const allTiles = [...document.querySelectorAll("#videos .tile")]
+    // People who join mid-recording are picked up here, including hidden (unpinned) tiles' audio.
+    allTiles.forEach(t => mixAudio(t.querySelector("video")?.srcObject))
+    const tiles = allTiles.filter(t => getComputedStyle(t).display !== "none")
+    const n = tiles.length
+    if(!n) return
+    const cols = n===1?1 : n<=4?2 : n<=9?3 : 4
+    const rows = Math.ceil(n/cols)
+    const w = canvas.width/cols, h = canvas.height/rows, pad = 4
+    tiles.forEach((tile, i) => {
+      const x = (i%cols)*w + pad, y = Math.floor(i/cols)*h + pad
+      const tw = w - 2*pad, th = h - 2*pad
+      const vid = tile.querySelector("video")
+      if(vid && vid.style.display !== "none" && vid.videoWidth){
+        // crop to fill the cell, like object-fit: cover
+        const s = Math.max(tw/vid.videoWidth, th/vid.videoHeight)
+        const sw = tw/s, sh = th/s
+        g.drawImage(vid, (vid.videoWidth-sw)/2, (vid.videoHeight-sh)/2, sw, sh, x, y, tw, th)
+      } else {
+        g.fillStyle = "#353638"
+        g.fillRect(x, y, tw, th)
+        g.fillStyle = "#aaa"
+        g.font = `600 ${Math.round(th/4)}px Arial`
+        g.textAlign = "center"
+        g.textBaseline = "middle"
+        g.fillText(tile.querySelector(".tile-avatar")?.textContent || "?", x + tw/2, y + th/2)
+      }
+      const name = tile.querySelector(".tile-name")?.textContent || ""
+      g.font = "14px Arial"
+      g.textAlign = "left"
+      g.textBaseline = "middle"
+      g.fillStyle = "rgba(0,0,0,0.6)"
+      g.fillRect(x + 8, y + th - 30, g.measureText(name).width + 16, 22)
+      g.fillStyle = "#fff"
+      g.fillText(name, x + 16, y + th - 19)
+    })
+  }
+  drawFrame()
+  const drawTimer = setInterval(drawFrame, 1000/30)
+
+  const tracks = [...canvas.captureStream(30).getVideoTracks(), ...dest.stream.getAudioTracks()]
+  const mimeType = pickRecorderMime()
+  const recorder = new MediaRecorder(new MediaStream(tracks), mimeType ? { mimeType } : undefined)
+  const chunks = []
+  recorder.ondataavailable = e => { if(e.data.size > 0) chunks.push(e.data) }
+  recorder.onstop = () => {
+    clearInterval(drawTimer)
+    tracks.forEach(t => t.stop())
+    audioCtx.close()
+    const a = document.createElement("a")
+    a.href = URL.createObjectURL(new Blob(chunks, { type: "video/webm" }))
+    a.download = `letsmeet-${new Date().toISOString().replace(/[:.]/g, "-")}.webm`
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000)
+  }
+  recorder.start(1000)
+  _rec = { recorder }
+
+  const btn = document.getElementById("btnRecord")
+  btn.style.background = "#ea4335"
+  btn.title = "Recording…"
+  showToast("⏺ Recording started", "info", 2000)
+}
+
+function stopRecording(){
+  if(!_rec) return
+  _rec.recorder.stop()
+  _rec = null
+  const btn = document.getElementById("btnRecord")
+  btn.style.background = ""
+  btn.title = "Start recording"
 }
 </script>
 </body>

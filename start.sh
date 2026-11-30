@@ -2,4 +2,4 @@
 echo "Running database migrations..."
 alembic upgrade head
 echo "Starting server..."
-exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --ws websockets --timeout-keep-alive 75
+exec uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-8000}" --ws websockets --timeout-keep-alive 75 --proxy-headers --forwarded-allow-ips='*'

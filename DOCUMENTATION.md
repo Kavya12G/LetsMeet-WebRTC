@@ -48,13 +48,15 @@ A full-stack real-time video conferencing application built with FastAPI (Python
 │   │   └── auth_service.py  # create_user, authenticate_user
 │   ├── templates/
 │   │   └── index.html       # Entire frontend (single file)
-│   ├── websocket/
-│   │   └── signaling.py     # Legacy signaling router (kept for compatibility)
 │   └── main.py              # FastAPI app entry point
 ├── alembic/                 # Database migrations
 │   ├── env.py
 │   ├── script.py.mako
 │   └── versions/            # Migration files
+├── tests/                   # pytest: auth + WebSocket signaling (SQLite, no Postgres needed)
+├── .github/workflows/ci.yml # Runs pytest on every push / PR
+├── requirements-dev.txt     # requirements.txt + pytest, httpx
+├── pytest.ini
 ├── alembic.ini
 ├── Dockerfile
 ├── docker-compose.yml       # Local dev (app + postgres)
@@ -91,13 +93,13 @@ A full-stack real-time video conferencing application built with FastAPI (Python
 | Method | Path | Description |
 |---|---|---|
 | POST | `/auth/register` | Register new user `{username, email, password}` |
-| POST | `/auth/login` | Login `{username, email, password}` → returns access + refresh tokens |
+| POST | `/auth/login` | Login `{email, password}` → returns access + refresh tokens |
 | POST | `/auth/refresh` | Refresh tokens `{refresh_token}` → returns new token pair |
 
 ### Protected
 | Method | Path | Description |
 |---|---|---|
-| GET | `/protected/me` | Returns current user info |
+| GET | `/protected/me` | Returns current user `{id, username, email}` |
 | GET | `/protected/ice-config` | Returns TURN/STUN ICE config (auth required) |
 
 ### WebSocket
@@ -116,10 +118,12 @@ A full-stack real-time video conferencing application built with FastAPI (Python
 ## Features
 
 ### 1. JWT Authentication
-- Register with `username`, `email`, `password` (min 8 chars)
-- Login returns `access_token` (30 min) and `refresh_token` (7 days)
-- `/auth/refresh` issues new token pair using refresh token
-- Frontend auto-refreshes access token 2 minutes before expiry
+- Sign in / register form on the pre-join screen (no more copying tokens from Swagger)
+- Register with `username`, `email`, `password` (min 8 chars); login with `email` + `password`
+- Login returns `access_token` (30 min) and `refresh_token` (7 days), each with a `type` claim
+- The server only accepts the right token type in each place: access tokens for `/protected/*` and the WebSocket, refresh tokens for `/auth/refresh`
+- Tokens are stored in `localStorage`, so a reload keeps you signed in
+- Frontend auto-refreshes the access token 2 minutes before expiry, and refreshes before reconnecting if it has already expired
 - Rate limited: 10 requests/minute on register and login
 
 ### 2. WebRTC Video Conferencing
@@ -131,6 +135,10 @@ A full-stack real-time video conferencing application built with FastAPI (Python
 
 ### 3. WebSocket Signaling
 - Handles: `offer`, `answer`, `ice_candidate`, `existing_users`, `new_user`, `user_left`
+- `offer` / `answer` / `ice_candidate` are only relayed to a `target` in the sender's own room
+- Broadcast messages (`chat`, `media_state`, `raise_hand`, `reaction`) are rebuilt with known fields only, not forwarded as-is
+- Malformed JSON is ignored instead of crashing the connection
+- Same account connecting again (second tab/device): the older socket is closed with code `4001` and the new one takes over the seat
 - Existing users send offers to new joiners (not the other way)
 - All user IDs normalized to strings to prevent int/string mismatch bugs
 - `ontrack` uses `new MediaStream()` + `addTrack()` — avoids `e.streams[0]` unreliability
@@ -151,10 +159,12 @@ A full-stack real-time video conferencing application built with FastAPI (Python
 ### 6. Room Access Control (Waiting Room)
 - First user → instant host, no waiting
 - Subsequent users → sent to waiting room, host sees admit/deny popup
-- Host admits → user joins normally
+- Only the current host can admit or deny (checked on the server)
+- Host admits → user joins immediately (the waiter's coroutine wakes on an `asyncio.Event`)
 - Host denies → user gets rejection message
 - Auto-denied after 60 seconds if host doesn't respond
-- If host leaves → next user in room becomes host
+- If the waiting user cancels or disconnects, the host's admit card is removed (`admission_cancelled`)
+- If host leaves → next user in room becomes host and receives any pending admission requests
 
 ### 7. Chat
 - WhatsApp-style bubbles: current user right (green), others left (dark)
@@ -239,9 +249,11 @@ A full-stack real-time video conferencing application built with FastAPI (Python
 - Stops and resets when you leave
 
 ### 20. Recording
-- ⏺ starts recording, ⏹ stops and downloads
-- Records all streams (local + all remote participants)
-- Saves as `recording.webm` to user's local machine
+- ⏺ starts recording (button turns red), ⏹ stops and downloads
+- `MediaRecorder` only records one video and one audio track, so visible tiles are drawn onto a 1280×720 `<canvas>` (30 fps), and every participant's audio is mixed with the Web Audio API
+- People who join mid-recording are picked up automatically
+- Saves as `letsmeet-<timestamp>.webm` to the user's machine; leaving the room stops and saves the recording
+- The canvas is only redrawn about once a second while the tab is in the background (browser timer throttling)
 
 ### 21. Mobile Responsive UI
 - Viewport meta tag for proper mobile scaling
@@ -269,10 +281,13 @@ A full-stack real-time video conferencing application built with FastAPI (Python
 
 - Passwords hashed with bcrypt (passlib)
 - JWT signed with `SECRET_KEY` — change from default in production
-- Rate limiting on auth endpoints (10 req/min register/login, 20 req/min refresh)
-- CORS locked to `ALLOWED_ORIGINS` env variable
+- Token `type` claim enforced: refresh tokens can't open the WebSocket or call protected routes
+- Rate limiting on auth endpoints (10 req/min register/login, 20 req/min refresh), keyed on the real client IP (Uvicorn `--proxy-headers` behind Railway's proxy)
+- CORS locked to `ALLOWED_ORIGINS`; credentials are only allowed when origins are explicit (never with `*`)
 - TURN credentials served server-side only — never in frontend code
-- Token expiry check before WebSocket connection attempt
+- Host-only admit/deny, room-scoped signaling relay
+- User-supplied text (usernames, chat) rendered with `textContent`, never `innerHTML`
+- No unauthenticated WebSocket endpoints (the old `/ws/signal/...` router was removed)
 - Password minimum 8 characters, username minimum 3 characters
 
 ---
@@ -289,9 +304,9 @@ A full-stack real-time video conferencing application built with FastAPI (Python
 ### On Every Deploy
 The Dockerfile runs:
 ```
-alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT --ws websockets --timeout-keep-alive 75
+alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT --ws websockets --timeout-keep-alive 75 --proxy-headers --forwarded-allow-ips='*'
 ```
-Migrations run first, then the server starts.
+Migrations run first, then the server starts. `--proxy-headers` makes Uvicorn take the client IP from Railway's `X-Forwarded-For` header, so rate limits apply per user instead of to the proxy's IP. Trusting all forwarders (`*`) is fine here because the container is only reachable through Railway's proxy.
 
 ### Adding a Database Migration
 When you change a model:
@@ -316,7 +331,7 @@ source venv/bin/activate  # Mac/Linux
 pip install -r requirements.txt
 
 # 3. Start PostgreSQL (via Docker)
-docker compose up db -d
+docker compose --profile docker-db up -d db
 
 # 4. Run migrations
 alembic upgrade head
@@ -335,7 +350,8 @@ Open `http://localhost:8000`
 - Peer-to-peer WebRTC — degrades beyond 6 participants (fix: SFU like LiveKit)
 - Single server instance — horizontal scaling requires Redis pub/sub for WebSocket routing
 - Recording saves locally — no server-side storage
-- Token refresh UI — silent failure if refresh token expires (user must re-login manually)
+- Refresh tokens are not rotated or revocable (no server-side token store); a stolen refresh token is valid for 7 days
+- Tokens in `localStorage` are readable by any script on the page, so XSS prevention matters
 
 ---
 
@@ -347,7 +363,7 @@ Open `http://localhost:8000`
 | SFU (LiveKit/mediasoup) | High | Required for 10+ participants |
 | Room passwords | Low | Add password field to room creation |
 | Server-side recording | Medium | Requires file storage (S3 or Railway volumes) |
-| Token refresh failure UI | Low | Show re-login prompt when refresh fails |
+| Refresh token rotation + logout | Medium | Store token IDs in DB/Redis, revoke on use/logout |
 | Breakout rooms | High | Sub-rooms within a main room |
 | Virtual background/blur | High | Requires MediaPipe selfie segmentation |
 | Push notifications | Medium | Notify when someone joins your room |
