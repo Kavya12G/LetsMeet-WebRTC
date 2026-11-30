@@ -7,6 +7,10 @@
 
 A full-stack, Google Meet–style video conferencing app built with **FastAPI** and **WebRTC**. A FastAPI WebSocket server handles authentication, rooms, the waiting room and signaling; audio and video then flow directly between browsers.
 
+**Live demo:** [letsmeet-webrtc-production.up.railway.app](https://letsmeet-webrtc-production.up.railway.app)
+
+![LetsMeet meeting with chat](docs/screenshot.png)
+
 ---
 
 ## Architecture

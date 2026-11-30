@@ -80,7 +80,7 @@ A full-stack real-time video conferencing application built with FastAPI (Python
 | `ALGORITHM` | JWT algorithm | `HS256` |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | Access token lifetime | `30` |
 | `REFRESH_TOKEN_EXPIRE_MINUTES` | Refresh token lifetime | `10080` (7 days) |
-| `ALLOWED_ORIGINS` | CORS allowed origins (comma-separated) | `https://your-app.up.railway.app` |
+| `ALLOWED_ORIGINS` | CORS allowed origins (comma-separated) | `https://letsmeet-webrtc-production.up.railway.app` |
 | `TURN_URL` | TURN server URL | `turn:openrelay.metered.ca:80` |
 | `TURN_USERNAME` | TURN server username | `openrelayproject` |
 | `TURN_CREDENTIAL` | TURN server password | `openrelayproject` |
@@ -211,7 +211,7 @@ A full-stack real-time video conferencing application built with FastAPI (Python
 
 ### 14. Invite Link
 - 🔗 Invite button in topbar copies shareable URL
-- URL format: `https://your-app.up.railway.app/?room=room1`
+- URL format: `https://letsmeet-webrtc-production.up.railway.app/?room=room1`
 - Opening the link pre-fills the room field automatically
 - Falls back to `prompt()` dialog if clipboard API unavailable
 
